@@ -1,28 +1,57 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Typography, List, ListItem, ListItemText, Button, Card, CardContent, Chip } from '@mui/material';
-import { sampleEmails, fakeKB } from './sampleEmails';
+import { sampleEmails } from './sampleEmails';
 
-const Inbox = () => {
-  const [emails] = useState(sampleEmails); // Fake data
-  const [replies, setReplies] = useState({}); // Stores generated replies per email ID
+/* global gapi */ // For Gmail fetch
 
-  const generateReply = (email) => {
-    const kbKey = email.kbMatch;
-    let replyText = 'Thanks for your email! Let me check that for you.';
-    
-    if (kbKey && fakeKB[kbKey]) {
-      replyText = `Hi ${email.from.split('@')[0]}, ${fakeKB[kbKey]} If you need more help, just reply. Best, Your Team`;
-    } else {
-      replyText += ' (Escalating to human—complex query detected.)';
+const Inbox = ({ kbEntries, userEmail, isSignedIn }) => {
+  const [emails, setEmails] = useState(sampleEmails); // Fallback to samples
+  const [replies, setReplies] = useState({});
+
+  // Fetch real emails if signed in
+  useEffect(() => {
+    if (isSignedIn && userEmail && typeof gapi !== 'undefined') {
+      gapi.client.gmail.users.messages.list({ userId: 'me', q: 'is:unread' }).then(response => {
+        const msgIds = response.result.messages || [];
+        Promise.all(msgIds.slice(0, 5).map(id => gapi.client.gmail.users.messages.get({ userId: 'me', id })))
+          .then(messages => setEmails(messages.map(m => ({
+            id: m.result.id,
+            from: m.result.payload.headers.find(h => h.name === 'From')?.value || 'Unknown',
+            subject: m.result.payload.headers.find(h => h.name === 'Subject')?.value || 'No Subject',
+            body: m.result.payload.body.data ? atob(m.result.payload.body.data.replace(/-/g, '+').replace(/_/g, '/')) : 'No body',
+          }))));
+      });
     }
+  }, [isSignedIn, userEmail]);
 
-    setReplies(prev => ({ ...prev, [email.id]: replyText }));
-    // Later: Call backend /api/generate with OpenAI/Grok + real KB from Firebase
+  const generateReply = async (email) => {
+    try {
+      const response = await fetch('/api/generate-reply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ emailText: email.body, kbEntries }),
+      });
+      if (!response.ok) throw new Error(`API failed with status ${response.status}`);
+      const { reply } = await response.json();
+      setReplies(prev => ({ ...prev, [email.id]: reply }));
+    } catch (error) {
+      console.error('Full Gemini API error:', error);
+      setReplies(prev => ({ ...prev, [email.id]: `Error: ${error.message}` }));
+    }
   };
 
-  const sendReply = (emailId) => {
-    // Placeholder—later: POST to backend for SendGrid
-    alert(`Reply sent to ${emails.find(e => e.id === emailId).from}!`);
+  const sendReply = async (emailId, replyText) => {
+    try {
+      const response = await fetch('/api/send-reply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ to: emails.find(e => e.id === emailId).from, replyText, userEmail }),
+      });
+      if (response.ok) alert('Reply sent!');
+      else throw new Error('Send failed');
+    } catch (error) {
+      alert('Send error: ' + error.message);
+    }
   };
 
   return (
@@ -37,19 +66,15 @@ const Inbox = () => {
             <ListItemText
               primary={`${email.from} - ${email.subject}`}
               secondary={
-                <React.Fragment>
+                <Typography component="div" variant="body2" color="textSecondary">
                   <div>{email.body.substring(0, 100)}...</div>
                   <Chip label={email.sentiment} size="small" style={{ margin: '5px 0' }} />
                   {email.kbMatch && <Chip label={`KB: ${email.kbMatch}`} color="primary" size="small" />}
-                </React.Fragment>
+                </Typography>
               }
             />
             <div>
-              <Button 
-                variant="outlined" 
-                onClick={() => generateReply(email)}
-                style={{ marginRight: 8 }}
-              >
+              <Button variant="outlined" onClick={() => generateReply(email)} style={{ marginRight: 8 }}>
                 Generate Reply
               </Button>
               {replies[email.id] && (
@@ -57,12 +82,7 @@ const Inbox = () => {
                   <CardContent>
                     <Typography variant="body2">Suggested Reply:</Typography>
                     <Typography variant="caption">{replies[email.id]}</Typography>
-                    <Button 
-                      variant="contained" 
-                      size="small" 
-                      onClick={() => sendReply(email.id)}
-                      style={{ marginTop: 4 }}
-                    >
+                    <Button variant="contained" size="small" onClick={() => sendReply(email.id, replies[email.id])} style={{ marginTop: 4 }}>
                       Send
                     </Button>
                   </CardContent>

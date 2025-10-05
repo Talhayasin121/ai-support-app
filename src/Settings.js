@@ -1,13 +1,15 @@
 import React, { useState } from 'react';
 import { Typography, Switch, FormControlLabel, Box } from '@mui/material';
+import { collection, addDoc } from 'firebase/firestore'; // For toggle save
+import { db } from './firebase'; // Now in src/
 
-const Settings = () => {
-  const [autoReplies, setAutoReplies] = useState(true); // Default ON
-
-  const handleToggle = (event) => {
-    setAutoReplies(event.target.checked);
-    // Later: This will call backend to update Firebase
-    console.log('Auto-Replies Toggled:', event.target.checked);
+const Settings = ({ autoReplies, setAutoReplies, userEmail }) => {
+  const handleToggle = async (event) => {
+    const newValue = event.target.checked;
+    setAutoReplies(newValue);
+    if (userEmail) {
+      await addDoc(collection(db, 'userSettings'), { autoReplies: newValue, userId: userEmail });
+    }
   };
 
   return (
